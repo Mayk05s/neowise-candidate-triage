@@ -18,18 +18,73 @@
     <textarea id="message" rows="4"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+  <section id="result" aria-live="polite" hidden>
+    <p id="status"></p>
+    <div id="answer" hidden>
+      <p><strong>Тема:</strong> <span id="topic"></span></p>
+      <p><strong>Черновик ответа:</strong></p>
+      <pre id="draft"></pre>
+    </div>
+  </section>
   <script type="module">
     const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const message = document.querySelector("#message");
+    const section = document.querySelector("#result");
+    const status = document.querySelector("#status");
+    const answer = document.querySelector("#answer");
+    const topicEl = document.querySelector("#topic");
+    const draftEl = document.querySelector("#draft");
+
+    const TOPIC_LABELS = { delivery: "Доставка", pricing: "Цены и стоимость", other: "Другое" };
+    const MESSAGES = {
+      manual_review: "Не удалось автоматически определить тему и подготовить ответ. Разберите заявку вручную.",
+      invalid_input: "Введите текст заявки.",
+      error: "Сервис временно недоступен. Разберите заявку вручную или попробуйте ещё раз.",
+      loading: "Разбираем заявку…",
+    };
+
+    let latestRequest = 0;
+    let controller = null;
+
+    function show(text, data = null) {
+      section.hidden = false;
+      status.textContent = text;
+      // Clear the previous draft first, so a failure never leaves an old answer on screen.
+      topicEl.textContent = "";
+      draftEl.textContent = "";
+      answer.hidden = !data;
+      if (data) {
+        topicEl.textContent = TOPIC_LABELS[data.topic] ?? data.topic;
+        draftEl.textContent = data.draft;
+      }
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      const text = message.value;
+      if (!text.trim()) return show(MESSAGES.invalid_input);
+
+      // Only the latest request may update the screen; older ones are cancelled.
+      controller?.abort();
+      controller = new AbortController();
+      const requestId = ++latestRequest;
+      show(MESSAGES.loading);
+
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: controller.signal,
+        });
+        const data = await reply.json();
+        if (requestId !== latestRequest) return;
+        if (data.status === "ready") show("Проверьте черновик перед отправкой клиенту.", data);
+        else show(MESSAGES[data.status] ?? MESSAGES.error);
+      } catch (error) {
+        if (error.name === "AbortError" || requestId !== latestRequest) return;
+        show(MESSAGES.error);
+      }
     });
   </script>
 </body>
